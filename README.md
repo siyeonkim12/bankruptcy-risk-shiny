@@ -13,7 +13,7 @@
 
 ## ⚠️ 데이터 관련 안내
 
-프로젝트에 사용한 원본 기업 데이터는 **외부 공개가 금지된 비공개 데이터**라 이 저장소에 포함하지 않았습니다.
+프로젝트에 사용한 원본 기업 데이터는 이 저장소에 포함하지 않았습니다.
 그래서 `model/` 폴더에는 변수 구조만 같은 **합성(가상) 데이터로 학습한 데모 모델**만 들어 있습니다.
 데모 앱의 예측값은 실제 프로젝트 결과와 관계가 없습니다.
 
@@ -68,14 +68,9 @@ shiny::runApp()
 rsconnect::deployApp(appFiles = c("app.R", "R/preprocess.R", list.files("model", full.names = TRUE)))
 ```
 
-> ⚠️ 실제 데이터로 학습한 모델 파일을 `model/`에 넣은 상태로 커밋하거나 배포하지 마세요. 학습 데이터 일부가 모델 객체 안에 저장됩니다(예: KNN).
 
-## 담당 역할
 
-- _(예: Shiny 대시보드 UI/UX 설계 및 구현, 배포)_
-- _(예: 전처리 파이프라인 / 특정 모델 담당)_
 
 ## Tech Stack
 
-`R` · `Shiny` · `tidymodels` · `mgcv` · `survival` · `ranger` · `xgboost` · `kernlab` · `kknn`
-Font: 나눔바른고딕 (NanumBarunGothic)
+`R` · `Shiny` · `tidymodels` · `mgcv` · `survival` · `ranger` · `xgboost` · `kernlab` · `knn`
