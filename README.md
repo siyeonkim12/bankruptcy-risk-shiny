@@ -38,14 +38,26 @@
 | 통계 모델 | GLM (logit), GAM (`mgcv`), Cox PH (`survival`) | 결측코드(±9999.99) → NA, 다중공선성 변수 10개 제거, 분포에 따라 log / sqrt / 세제곱근 변환, 중앙값 대체 |
 | 머신러닝 | LDA, KNN, SVM (RBF), Random Forest, XGBoost (`tidymodels`) | 결측코드 → NA, recipe 안에서 중앙값 대체 · 더미화 · 정규화 |
 
+## 분석 코드 (`analysis/`)
+
+| 파트 | 내용 | 파일 |
+|---|---|---|
+| Part 1–3 | **통계 모형** — 결측코드 처리, IQR 기반 이상치 기업 제거, 분포별 변수 변환, 중앙값 대치, 고상관 변수 제거 → Probit · Logit · Gompit GLM AIC 비교, GAM(step.Gam), Cox 비례위험모형(stepAIC) → 10분위 등급별 실제 부도율과 Lift chart, Test 기업 상위 10% 부도 지표 산출 | [`Part1-3_GLM_GAM_Cox.Rmd`](analysis/Part1-3_GLM_GAM_Cox.Rmd) |
+| Part 4 | **머신러닝 모형** — tidymodels로 LDA · KNN · SVM · RF · XGBoost 적합, 층화 CV와 하이퍼파라미터 튜닝, SMOTE 비교, Lift chart, 통계 모형과의 교차검증 비교 | [`Part4_ML.Rmd`](analysis/Part4_ML.Rmd) |
+
+실행하려면 `analysis/data/bankruptcy.xls`에 데이터를 두고 Part 1–3 → Part 4 순서로 실행합니다.
+Part 1–3의 마지막 청크가 `glm.rds`, `gam.rds`, `cox.rds`, `train.xlsx`를 저장하고, Part 4가 이를 읽습니다.
+(실행 시간 참고: Part 1–3 약 25분, Part 4 약 10분)
+
 ## 프로젝트 구조
 
 ```
+├── analysis/                  # 분석 코드 (Part 1–3 통계 모형, Part 4 머신러닝)
 ├── app.R                      # Shiny 앱 (UI + Server)
 ├── R/preprocess.R             # 공통 전처리 함수
 ├── scripts/make_demo_models.R # 합성 데이터 생성 + 데모 모델 학습
 ├── model/                     # 데모 모델 (.rds, 합성 데이터 기반)
-└── docs/screenshot.jpg
+└── docs/                      # 앱 화면 이미지
 ```
 
 ## 실행 방법
@@ -74,3 +86,9 @@ rsconnect::deployApp(appFiles = c("app.R", "R/preprocess.R", list.files("model",
 ## Tech Stack
 
 `R` · `Shiny` · `tidymodels` · `mgcv` · `survival` · `ranger` · `xgboost` · `kernlab` · `knn`
+
+## Shiny App
+
+🔗 **https://siyeonkim.shinyapps.io/bankruptcy-risk/**
+
+![Bankruptcy risk live app](docs/app-live.jpg)

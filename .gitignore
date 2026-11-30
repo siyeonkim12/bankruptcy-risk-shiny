@@ -16,3 +16,8 @@ real_model/
 .RData
 rsconnect/
 .DS_Store
+
+# ---- analysis/ 실행 결과물 ----
+analysis/*.rds
+analysis/*.html
+analysis/*_files/

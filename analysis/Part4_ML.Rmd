@@ -1,0 +1,1092 @@
+---
+title: "project8_part4"
+date: "2025-11-18"
+output: html_document
+---
+```{r}
+library(readxl); library(writexl)
+library(stringr); library(skimr)
+library(tidymodels); library(themis); library(yardstick); library(ranger); library(discrim); library(tibble)
+library(ggplot2)
+```
+
+```{r}
+origin <- read_excel("data/bankruptcy.xls", sheet=1)%>%
+  mutate(업종=as.factor(업종), 규모=as.factor(규모), 부도여부=as.factor(부도여부))
+
+col_name <- colnames(origin) # 변수 이름
+colnames(origin) <- 
+  c('ID', 
+    'X1', 
+    'X2', 'X3', 
+    'X4', 'X5', 'X6', 'X7', 'X8', 'X9', 'X10', 'X11', 'X12',
+    'X13', 'X14', 'X15', 'X16', 'X17', 'X18', 'X19', 'X20', 'X21',
+    'X22', 'X23', 'X24', 'X25', 
+    'X26', 'X27', 'X28', 'X29', 
+    'X30', 'X31', 'X32',
+    'X33', 'X34', 'X35', 'X36', 'X37', 'X38', 'X39', 
+    'X40', 'X41', 'X42', 'X43', 'X44',
+    'delta', 'y')
+
+estimation <- origin %>% slice(1:3168); test <- origin %>% slice(3169:nrow(origin))
+
+tail(estimation); head(test)
+```
+
+```{r}
+## Train/Test Split
+set.seed(123) 
+data_split <- initial_split(estimation, prop = 0.8, strata = delta)
+
+train <- training(data_split) %>% dplyr::select(-ID, -y)
+valid <- testing(data_split) %>% dplyr::select(-ID, -y)
+
+train_ID <- training(data_split) %>% pull(ID)
+valid_ID <- testing(data_split) %>% pull(ID)
+
+test_ID <- test %>% pull(ID)
+test <- test %>% dplyr::select(-ID)
+
+## Set cv folds
+cv_folds <- vfold_cv(train, strata=delta)
+
+skim(train); skim(valid); skim(test)
+```
+
+```{r}
+cols <- colnames(train)[1:44]
+
+result <- sapply(train[cols], is.numeric)
+
+print(result)
+```
+
+
+```{r warning=F}
+# EDA
+
+cols <- colnames(train)[1:42]
+
+for(i in 1:length(cols)){
+  var <- cols[i]
+  p <- ggplot(train, aes(x = .data[[var]])) +
+    geom_histogram() +
+    facet_wrap(~ delta)
+  
+  print(p)
+}
+
+ggplot(train, aes(x = X43)) +
+    geom_bar() +
+    facet_wrap(~ delta)
+
+
+ggplot(train, aes(x = X44)) +
+    geom_bar() +
+    facet_wrap(~ delta)
+```
+
+```{r}
+replace_outliers <- function(df) {
+  df %>%
+    mutate(across(everything(), ~ replace(., . == 9999.99, NA))) %>%
+    mutate(across(everything(), ~ replace(., . == -9999.99, NA)))
+}
+
+train <- replace_outliers(train)
+valid <- replace_outliers(valid)
+```
+
+```{r}
+na_rate <- colMeans(is.na(train))
+protect   <- c("ID", "y", "delta")
+drop_cols <- setdiff(names(na_rate)[na_rate > 500/nrow(train)], protect)
+train <- train %>% dplyr::select(-dplyr::any_of(drop_cols))
+valid <- valid %>% dplyr::select(-dplyr::any_of(drop_cols))
+```
+
+```{r}
+estimation <- replace_outliers(estimation)
+test  <- replace_outliers(test)
+
+estimation <- estimation %>% dplyr::select(-dplyr::any_of(drop_cols))
+test <- test %>% dplyr::select(-dplyr::any_of(drop_cols))
+
+```
+
+
+
+# model
+
+## LDA
+```{r}
+lda_rec <- recipe(delta ~ ., data=train) %>%
+  step_impute_mean(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_YeoJohnson(all_numeric_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors()) # 분산이 0인 변수 제거
+```
+
+```{r}
+lda_spec_best <- discrim_linear() %>%
+ set_engine("MASS") %>%
+ set_mode("classification")
+
+
+lda_wflow <- workflow() %>%
+ add_recipe(lda_rec) %>%
+ add_model(lda_spec_best)
+
+
+lda_fit <- fit(lda_wflow, data=train)
+
+
+lda_valid_res <- predict(lda_fit, new_data = valid %>% dplyr::select(-delta)) %>%
+  bind_cols(valid %>% dplyr::select(delta))
+lda_valid_res
+
+
+accuracy(lda_valid_res, truth = delta, estimate = .pred_class)
+f_meas(lda_valid_res, truth = delta, estimate = .pred_class)
+```
+
+### LDA-smote
+```{r}
+lda_rec_smote <- recipe(delta ~ ., data=train) %>%
+  step_impute_mean(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_YeoJohnson(all_numeric_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors()) %>% # 분산이 0인 변수 제거
+  step_corr(all_numeric_predictors(), threshold = 0.9) %>%
+  step_smote(delta)
+```
+
+```{r}
+lda_spec_best <- discrim_linear() %>%
+ set_engine("MASS") %>%
+ set_mode("classification")
+
+
+lda_wflow <- workflow() %>%
+ add_recipe(lda_rec_smote) %>%
+ add_model(lda_spec_best)
+
+
+lda_fit <- fit(lda_wflow, data=train)
+
+
+lda_valid_res <- predict(lda_fit, new_data = valid %>% dplyr::select(-delta)) %>%
+  bind_cols(valid %>% dplyr::select(delta))
+lda_valid_res
+
+
+accuracy(lda_valid_res, truth = delta, estimate = .pred_class)
+f_meas(lda_valid_res, truth = delta, estimate = .pred_class)
+```
+
+
+## KNN
+```{r}
+knn_rec <- recipe(delta ~ ., data = train) %>%
+  step_impute_mean(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_upsample(delta, over_ratio = 1)
+```
+
+```{r}
+# parameter tuning
+neighbors  <- seq(5, 15, 2) 
+weight_func <- c("rectangular", "inv")
+
+knn_results <- data.frame(neighbors=numeric(), weight=character(),
+                          acc=numeric(), f1=numeric())
+
+
+for (N in neighbors) {
+  for (W in weight_func) {
+    
+    knn_spec_pt <- nearest_neighbor(neighbors=N, weight_func=W) %>%
+      set_engine("kknn") %>%
+      set_mode("classification")
+    
+    knn_wflow_pt <- workflow() %>%
+      add_recipe(knn_rec) %>%
+      add_model(knn_spec_pt)
+    
+    knn_fit_pt <- fit(knn_wflow_pt, data = train)
+    
+    knn_pred_prob <- predict(knn_fit_pt, valid, type="prob")$.pred_1
+    knn_pred_class <- ifelse(knn_pred_prob >= 0.5, "1", "0")
+    
+    knn_eval <- tibble(
+      truth = factor(valid$delta, levels=c("0","1")),
+      pred  = factor(knn_pred_class, levels=c("0","1"))
+    )
+    
+    acc <- accuracy(knn_eval, truth, pred)$.estimate
+    f1  <- f_meas(knn_eval, truth, pred, beta = 1)$.estimate
+    
+    knn_results <- rbind(knn_results,
+                         data.frame(neighbors=N, weight=W, acc=acc, f1=f1))
+  }
+}
+
+knn_best_acc <- knn_results[which.max(knn_results$acc), ]
+knn_best_acc
+knn_best_f1 <- knn_results[which.max(knn_results$f1), ]
+knn_best_f1
+
+```
+
+```{r}
+knn_spec_best <- nearest_neighbor(neighbors=knn_best_f1$neighbors, 
+                                  weight_func=knn_best_f1$weight) %>%
+      set_engine("kknn") %>%
+      set_mode("classification")
+
+knn_wflow <- workflow() %>%
+  add_recipe(knn_rec) %>%
+  add_model(knn_spec_best)
+
+knn_fit <- fit(knn_wflow, data=train)
+
+knn_valid_res <- predict(knn_fit, new_data = valid %>% dplyr::select(-delta)) %>%
+  bind_cols(valid %>% dplyr::select(delta))
+
+accuracy(knn_valid_res, truth = delta, estimate = .pred_class)
+f_meas(knn_valid_res, truth = delta, estimate = .pred_class)
+
+```
+## SVM
+```{r}
+svm_rec <- recipe(delta ~ ., data=train) %>%
+  step_impute_mean(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_YeoJohnson(all_numeric_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors()) # 분산이 0인 변수 제거
+```
+
+```{r}
+# parameter tuning
+cost_values  <- c(0.1, 1, 10)
+sigma_values <- c(0.01, 0.1, 1)
+
+svm_results <- data.frame(cost=numeric(), sigma=numeric(), acc=numeric())
+
+for (C in cost_values) {
+  for (S in sigma_values) {
+    
+    svm_spec_pt <- svm_rbf(cost=C, rbf_sigma=S) %>%
+      set_engine("kernlab", prob.model = TRUE) %>%
+      set_mode("classification")
+    
+    svm_wflow_pt <- workflow() %>%
+      add_recipe(svm_rec) %>%
+      add_model(svm_spec_pt)
+    
+    svm_fit_pt <- fit(svm_wflow_pt, data = train)
+    
+    svm_pred_prob <- predict(svm_fit_pt, valid, type="prob")$.pred_1
+    svm_pred_class <- ifelse(svm_pred_prob >= 0.5, "1", "0")
+    
+    svm_eval <- tibble(
+      truth = factor(valid$delta, levels=c("0","1")),
+      pred  = factor(svm_pred_class, levels=c("0","1"))
+    )
+    
+    # Accuracy
+    acc <- accuracy(svm_eval, truth, pred)$.estimate
+    
+    # F1-score
+    f1  <- f_meas(svm_eval, truth, pred, beta = 1)$.estimate
+    
+    svm_results <- rbind(svm_results,
+                         data.frame(cost=C, sigma=S, acc=acc, f1=f1))
+  }
+}
+
+svm_best_acc <- svm_results[which.max(svm_results$acc), ]
+svm_best_acc
+svm_best_f1 <- svm_results[which.max(svm_results$f1), ]
+svm_best_f1
+```
+
+```{r}
+svm_spec_best <- svm_rbf(cost = svm_best_f1$cost,
+                         rbf_sigma = svm_best_f1$sigma) %>%
+  set_engine("kernlab", prob.model = TRUE) %>%
+  set_mode("classification")
+
+
+svm_wflow <- workflow() %>%
+  add_recipe(svm_rec) %>%
+  add_model(svm_spec_best)
+
+
+svm_fit <- fit(svm_wflow, data=train)
+
+svm_valid_res <- predict(svm_fit, new_data = valid %>% dplyr::select(-delta)) %>%
+  bind_cols(valid %>% dplyr::select(delta))
+svm_valid_res
+
+
+accuracy(svm_valid_res, truth = delta, estimate = .pred_class)
+f_meas(svm_valid_res, truth = delta, estimate = .pred_class)
+```
+
+
+### SVM-smote
+```{r}
+svm_rec_smote <- recipe(delta ~ ., data=train) %>%
+  step_impute_mean(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_YeoJohnson(all_numeric_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors()) %>% # 분산이 0인 변수 제거
+  step_smote(delta)
+```
+
+```{r}
+# parameter tuning
+cost_values  <- c(0.1, 1, 10)
+sigma_values <- c(0.1, 1)
+
+svm_results <- data.frame(cost=numeric(), sigma=numeric(), acc=numeric())
+
+for (C in cost_values) {
+  for (S in sigma_values) {
+    
+    svm_spec_pt <- svm_rbf(cost=C, rbf_sigma=S) %>%
+      set_engine("kernlab", prob.model = TRUE) %>%
+      set_mode("classification")
+    
+    svm_wflow_pt <- workflow() %>%
+      add_recipe(svm_rec_smote) %>%
+      add_model(svm_spec_pt)
+    
+    svm_fit_pt <- fit(svm_wflow_pt, data = train)
+    
+    svm_pred_prob <- predict(svm_fit_pt, valid, type="prob")$.pred_1
+    svm_pred_class <- ifelse(svm_pred_prob >= 0.5, "1", "0")
+    
+    svm_eval <- tibble(
+      truth = factor(valid$delta, levels=c("0","1")),
+      pred  = factor(svm_pred_class, levels=c("0","1"))
+    )
+    
+    # Accuracy
+    acc <- accuracy(svm_eval, truth, pred)$.estimate
+    
+    # F1-score
+    f1  <- f_meas(svm_eval, truth, pred, beta = 1)$.estimate
+    
+    svm_results <- rbind(svm_results,
+                         data.frame(cost=C, sigma=S, acc=acc, f1=f1))
+  }
+}
+
+svm_best_acc <- svm_results[which.max(svm_results$acc), ]
+svm_best_acc
+svm_best_f1 <- svm_results[which.max(svm_results$f1), ]
+svm_best_f1
+```
+
+```{r}
+svm_spec_best <- svm_rbf(cost = svm_best_f1$cost,
+                         rbf_sigma = svm_best_f1$sigma) %>%
+  set_engine("kernlab", prob.model = TRUE) %>%
+  set_mode("classification")
+
+
+svm_wflow <- workflow() %>%
+  add_recipe(svm_rec_smote) %>%
+  add_model(svm_spec_best)
+
+
+svm_fit <- fit(svm_wflow, data=train)
+
+svm_valid_res <- predict(svm_fit, new_data = valid %>% dplyr::select(-delta)) %>%
+  bind_cols(valid %>% dplyr::select(delta))
+svm_valid_res
+
+
+accuracy(svm_valid_res, truth = delta, estimate = .pred_class)
+f_meas(svm_valid_res, truth = delta, estimate = .pred_class)
+```
+
+
+## RF
+```{r}
+rf_rec <- recipe(delta ~ ., data=train) %>%
+  step_impute_mean(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors())
+```
+
+```{r}
+mtry_values  <- c(3, 5, 10, 20)
+min_n_values <- c(1,5)
+trees_values <- 500
+
+w0 <- sum(train$delta == "0")
+w1 <- sum(train$delta == "1")
+
+class_w <- c("0" = 1, "1" = w0/w1) # 1: 25.67368
+
+
+rf_results <- data.frame(mtry=numeric(), min_n=numeric(), trees=numeric(),
+                         acc=numeric(), f1=numeric())
+
+for (M in mtry_values) {
+  for (N in min_n_values) {
+    for (T in trees_values) {
+      
+      rf_spec_tmp <- rand_forest(mtry = M, min_n = N, trees = T) %>%
+        set_engine("ranger", class.weights = class_w, importance = "impurity") %>%
+        set_mode("classification")
+      
+      rf_wflow_tmp <- workflow() %>%
+        add_recipe(rf_rec) %>%
+        add_model(rf_spec_tmp)
+      
+      rf_fit_tmp <- fit(rf_wflow_tmp, data=train)
+      
+      rf_pred_prob <- predict(rf_fit_tmp, valid, type="prob")$.pred_1
+      rf_pred_class <- ifelse(rf_pred_prob >= 0.5, "1", "0")
+      
+      rf_eval <- tibble(
+        truth = factor(valid$delta, levels = c("0","1")),
+        pred  = factor(rf_pred_class, levels = c("0","1"))
+      )
+      
+      acc <- accuracy(rf_eval, truth, pred)$.estimate
+      f1  <- f_meas(rf_eval, truth, pred)$.estimate
+      
+      rf_results <- rbind(rf_results,
+                          data.frame(mtry=M, min_n=N, trees=T, acc=acc, f1=f1))
+    }
+  }
+}
+
+
+rf_best_acc <- rf_results[which.max(rf_results$acc), ]
+rf_best_acc
+rf_best_f1 <- rf_results[which.max(rf_results$f1), ]
+rf_best_f1
+```
+
+
+```{r}
+rf_spec_best <- rand_forest(mtry = rf_best_f1$mtry,
+                            min_n = rf_best_f1$min_n,
+                            trees = rf_best_f1$trees) %>%
+  set_engine("ranger", class.weights = class_w, importance = "impurity") %>%
+  set_mode("classification")
+
+
+rf_wflow <- workflow() %>%
+  add_recipe(rf_rec) %>%
+  add_model(rf_spec_best)
+
+
+rf_fit <- fit(rf_wflow, data=train)
+
+rf_valid_res <- predict(rf_fit, new_data = valid %>% dplyr::select(-delta)) %>%
+  bind_cols(valid %>% dplyr::select(delta))
+rf_valid_res
+
+
+accuracy(rf_valid_res, truth = delta, estimate = .pred_class)
+f_meas(rf_valid_res, truth = delta, estimate = .pred_class)
+```
+
+
+## XGB
+```{r}
+xgb_rec <- recipe(delta ~ ., data=train) %>%
+  step_impute_mean(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors())
+```
+
+```{r}
+neg <- sum(train$delta == "0")
+pos <- sum(train$delta == "1")
+spw <- neg / pos #25.67368
+
+depth_values <- c(3, 5)
+learn_values <- c(0.01, 0.05)
+min_n_values <- c(1, 5)
+loss_values  <- 0
+
+
+xgb_results <- data.frame(depth=numeric(), learn=numeric(),
+                          min_n=numeric(), loss=numeric(),
+                          acc=numeric(), f1=numeric())
+
+for (D in depth_values) {
+  for (L in learn_values) {
+    for (N in min_n_values) {
+      for (G in loss_values) {
+
+        xgb_spec_tmp <- boost_tree(trees = 800, tree_depth = D, learn_rate = L, min_n = N, loss_reduction = G) %>%
+          set_engine("xgboost", scale_pos_weight = spw) %>%
+          set_mode("classification")
+
+        xgb_wflow_tmp <- workflow() %>%
+          add_recipe(xgb_rec) %>%
+          add_model(xgb_spec_tmp)
+
+        xgb_fit_tmp <- fit(xgb_wflow_tmp, data=train)
+
+        # validation predict
+        xgb_pred_prob <- predict(xgb_fit_tmp, valid, type="prob")$.pred_1
+        xgb_pred_class <- ifelse(xgb_pred_prob >= 0.5, "1", "0")
+
+        xgb_eval <- tibble(
+          truth = factor(valid$delta, levels=c("0","1")),
+          pred  = factor(xgb_pred_class, levels=c("0","1"))
+        )
+
+        acc <- accuracy(xgb_eval, truth, pred)$.estimate
+        f1  <- f_meas(xgb_eval, truth, pred)$.estimate
+
+        xgb_results <- rbind(
+          xgb_results,
+          data.frame(depth=D, learn=L, min_n=N, loss=G, acc=acc, f1=f1)
+        )
+      }
+    }
+  }
+}
+
+xgb_best_acc <- xgb_results[which.max(xgb_results$acc), ]
+xgb_best_acc
+xgb_best_f1 <- xgb_results[which.max(xgb_results$f1), ]
+xgb_best_f1
+```
+
+```{r}
+xgb_spec_best <- boost_tree(trees = 800, tree_depth = xgb_best_f1$depth,
+  learn_rate = xgb_best_f1$learn, min_n = xgb_best_f1$min_n, loss_reduction = xgb_best_f1$loss
+) %>%
+  set_engine("xgboost", scale_pos_weight = spw) %>%
+  set_mode("classification")
+
+xgb_wflow <- workflow() %>%
+  add_recipe(xgb_rec) %>%
+  add_model(xgb_spec_best)
+
+xgb_fit <- fit(xgb_wflow, data=train)
+
+
+xgb_valid_res <- predict(xgb_fit, new_data = valid %>% dplyr::select(-delta)) %>%
+  bind_cols(valid %>% dplyr::select(delta))
+xgb_valid_res
+
+
+accuracy(xgb_valid_res, truth = delta, estimate = .pred_class)
+f_meas(xgb_valid_res, truth = delta, estimate = .pred_class)
+```
+
+
+# Lift Chart
+```{r}
+lda_probs <- predict(lda_fit, 
+                     new_data = valid %>% dplyr::select(-delta), 
+                     type = "prob") %>% 
+  bind_cols(valid %>% dplyr::select(delta)) 
+
+
+knn_probs <- predict(knn_fit, 
+                     new_data = valid %>% dplyr::select(-delta),
+                     type = "prob") %>% 
+  bind_cols(valid %>% dplyr::select(delta))
+
+
+svm_probs <- predict(svm_fit, 
+                     new_data = valid %>% dplyr::select(-delta), 
+                     type = "prob") %>% 
+  bind_cols(valid %>% dplyr::select(delta))
+
+
+rf_probs <- predict(rf_fit, 
+                    new_data = valid %>% dplyr::select(-delta),
+                    type = "prob") %>% 
+  bind_cols(valid %>% dplyr::select(delta))
+
+
+xgb_probs <- predict(xgb_fit, 
+                     new_data = valid %>% dplyr::select(-delta), 
+                     type = "prob") %>% 
+  bind_cols(valid %>% dplyr::select(delta))
+```
+
+```{r}
+# 누적
+
+all_probs <- bind_rows("LDA" = lda_probs,
+                       "KNN" = knn_probs,
+                       "SVM" = svm_probs,
+                       "RF" = rf_probs,
+                       "XGB" = xgb_probs,
+                       .id = "model")
+
+
+all_lift_data <- all_probs %>%
+  group_by(model) %>%
+  lift_curve(truth = delta, .pred_1, event_level = "second")
+
+
+autoplot(all_lift_data)
+```
+
+```{r}
+overall_rate <- mean(valid$delta == "1")
+
+
+decile_lift_data <- all_probs %>%
+  group_by(model) %>%
+  arrange(desc(.pred_1)) %>%
+  mutate(decile = ntile(row_number(), 10)) %>%
+  group_by(model, decile) %>%
+  summarise( response_rate_in_decile = mean(delta == "1"), 
+             .groups = "drop") %>%
+  mutate(lift = response_rate_in_decile / overall_rate)
+
+
+ggplot(decile_lift_data, aes(x = decile, y = lift, color = model, group = model)) +
+  geom_line(linewidth = 0.7) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:10) +
+  labs(title = "Lift Chart", x = "Grade (Decile)", y = "Lift", 
+       color = "Model") +
+  theme_minimal()
+```
+
+
+# Test data
+```{r}
+est_w0 <- sum(estimation$delta == "0")
+est_w1 <- sum(estimation$delta == "1")
+est_spw <- est_w0 / est_w1            # XGBoost용
+est_class_w <- c("0" = 1, "1" = est_spw) # RF용
+
+est_final <- estimation %>% dplyr::select(-ID, -y)
+```
+
+
+```{r}
+est_final <- estimation %>% dplyr::select(-ID, -y)
+
+lda_prep <- prep(lda_rec)
+knn_prep <- prep(knn_rec)
+svm_prep <- prep(svm_rec)
+rf_prep  <- prep(rf_rec)
+xgb_prep <- prep(xgb_rec)
+
+est_lda <- bake(lda_prep, est_final)
+est_knn <- bake(knn_prep, est_final)
+est_svm <- bake(svm_prep, est_final)
+est_rf  <- bake(rf_prep,  est_final)
+est_xgb <- bake(xgb_prep, est_final)
+
+test_lda <- bake(lda_prep, test)
+test_knn <- bake(knn_prep, test)
+test_svm <- bake(svm_prep, test)
+test_rf  <- bake(rf_prep,  test)
+test_xgb <- bake(xgb_prep, test)
+
+
+lda_fit_final <- lda_spec_best %>% fit(delta ~ ., data = est_lda)
+knn_fit_final <- knn_spec_best %>% fit(delta ~ ., data = est_knn)
+svm_fit_final <- svm_spec_best %>% fit(delta ~ ., data = est_svm)
+rf_fit_final  <- rf_spec_best  %>% fit(delta ~ ., data = est_rf)
+xgb_fit_final <- xgb_spec_best %>% fit(delta ~ ., data = est_xgb)
+
+
+test_id_list <- tibble(test_ID)
+
+test_id_list <- test_id_list %>%
+  mutate(
+    lda_prob = predict(lda_fit_final, new_data = test_lda, type="prob")$.pred_1,
+    knn_prob = predict(knn_fit_final, new_data = test_knn, type="prob")$.pred_1,
+    svm_prob = predict(svm_fit_final, new_data = test_svm, type="prob")$.pred_1,
+    rf_prob  = predict(rf_fit_final,  new_data = test_rf,  type="prob")$.pred_1,
+    xgb_prob = predict(xgb_fit_final, new_data = test_xgb, type="prob")$.pred_1
+  )
+
+k_top <- 317
+
+make_indicator <- function(prob_vec, k) {
+  r <- rank(-prob_vec, ties.method = "first")
+  as.integer(r <= k)
+}
+
+test_indicator <- test_id_list %>%
+  mutate(
+    LDA_ind = make_indicator(lda_prob, k_top),
+    KNN_ind = make_indicator(knn_prob, k_top),
+    SVM_ind = make_indicator(svm_prob, k_top),
+    RF_ind  = make_indicator(rf_prob,  k_top),
+    XGB_ind = make_indicator(xgb_prob, k_top)
+  ) %>%
+  dplyr::select(test_ID, ends_with("_ind"))
+head(test_indicator)
+```
+
+
+
+
+# Cross-Validation
+```{r}
+cv_metrics <- metric_set(accuracy, f_meas, roc_auc)
+ctrl <- control_resamples(save_pred = TRUE)
+```
+
+## LDA
+```{r}
+lda_cv_fit <- fit_resamples(lda_wflow,
+                            resamples = cv_folds,
+                            metrics = cv_metrics,
+                            control = ctrl)
+
+collect_metrics(lda_cv_fit)
+
+lda_cv_preds <- collect_predictions(lda_cv_fit)
+```
+
+
+## KNN
+```{r}
+knn_spec_tune <- nearest_neighbor(neighbors=tune(), weight_func=tune()) %>%
+      set_engine("kknn") %>%
+      set_mode("classification")
+
+knn_wflow_tune <- workflow() %>%
+  add_recipe(knn_rec) %>%
+  add_model(knn_spec_tune)
+
+knn_grid <- expand_grid(
+  neighbors = seq(1, 10),
+  weight_func = c("rectangular", "inv"))
+
+
+knn_cv_fit <- tune_grid(knn_wflow_tune,
+                        resamples = cv_folds,
+                        grid = knn_grid,
+                        metrics = cv_metrics,
+                        control = ctrl)
+
+show_best(knn_cv_fit, metric = "f_meas", n = 5)
+
+knn_cv_preds <- collect_predictions(knn_cv_fit)
+```
+
+
+## SVM
+```{r}
+svm_spec_tune <- svm_rbf(cost=tune(), rbf_sigma=tune()) %>%
+      set_engine("kernlab", prob.model = TRUE) %>%
+      set_mode("classification")
+
+svm_wflow_tune <- workflow() %>%
+  add_recipe(svm_rec_smote) %>%
+  add_model(svm_spec_tune)
+
+svm_grid <- expand_grid(
+  cost = c(0.1, 1),
+  rbf_sigma = c(0.01, 0.1))
+
+
+svm_cv_fit <- tune_grid(svm_wflow_tune,
+                        resamples = cv_folds,
+                        grid = svm_grid,
+                        metrics = cv_metrics,
+                        control = ctrl)
+
+show_best(svm_cv_fit, metric = "f_meas", n = 5)
+
+svm_cv_preds <- collect_predictions(svm_cv_fit)
+```
+
+
+## RF
+```{r}
+rf_spec_tune <- rand_forest(mtry = tune(), min_n = tune(), trees = tune()) %>%
+  set_engine("ranger", class.weights = class_w, importance = "impurity") %>%
+  set_mode("classification")
+
+rf_wflow_tune <- workflow() %>%
+  add_recipe(rf_rec) %>%
+  add_model(rf_spec_tune)
+
+rf_grid <- expand_grid(mtry = c(3, 5, 10),
+                       min_n = c(1, 5),
+                       trees = 500)
+
+rf_cv_fit <- tune_grid(rf_wflow_tune,
+                       resamples = cv_folds,
+                       grid = rf_grid,
+                       metrics = cv_metrics,
+                       control = ctrl)
+
+show_best(rf_cv_fit, metric = "f_meas", n = 5)
+
+rf_cv_preds <- collect_predictions(rf_cv_fit)
+```
+
+
+## XGB
+```{r}
+xgb_spec_tune <- boost_tree(trees = 800, tree_depth = tune(), learn_rate = tune(), min_n = tune(), loss_reduction = tune()) %>%
+          set_engine("xgboost", scale_pos_weight = spw) %>%
+          set_mode("classification")
+
+xgb_wflow_tune <- workflow() %>%
+  add_recipe(xgb_rec) %>%
+  add_model(xgb_spec_tune)
+
+xgb_grid <- expand_grid(tree_depth = c(3, 5),
+                        learn_rate = c(0.01, 0.05),
+                        min_n = c(1, 5),
+                        loss_reduction = 0)
+
+xgb_cv_fit <- tune_grid(xgb_wflow_tune,
+                       resamples = cv_folds,
+                       grid = xgb_grid,
+                       metrics = cv_metrics,
+                       control = ctrl)
+
+show_best(xgb_cv_fit, metric = "f_meas", n = 5)
+
+xgb_cv_preds <- collect_predictions(xgb_cv_fit)
+```
+
+```{r}
+write_xlsx(test_indicator, "test_indicator.xlsx")
+
+saveRDS(lda_fit_final, "lda.rds")
+saveRDS(knn_fit_final, "knn.rds")
+saveRDS(svm_fit_final, "svm.rds")
+saveRDS(rf_fit_final, "rf.rds")
+saveRDS(xgb_fit_final, "xgb.rds")
+```
+
+```{r}
+library(skimr)
+library(caret)
+library(ggplot2)
+library(ROCR)
+library(mgcv)     # gam 모델을 위한 패키지
+library(survival) # cox 모델을 위한 패키지
+library(tidymodels)
+library(readxl)
+library(gam)
+```
+
+```{r}
+
+glm_model <- readRDS('glm.rds')
+gam_model <- readRDS('gam.rds')
+cox_model <- readRDS('cox.rds')
+
+cleaned_glm_formula <- as.formula(paste(deparse(formula(glm_model)), collapse = " "))
+cleaned_gam_formula <- as.formula(paste(deparse(formula(gam_model)), collapse = " "))
+cleaned_cox_formula <- as.formula(paste(deparse(formula(cox_model)), collapse = " "))
+
+## 데이터 불러오기
+train <- read_excel('train.xlsx')
+
+# GLM/GAM 용 데이터
+train_glm_gam <- train[2:36]
+train_glm_gam$delta <- as.factor(train_glm_gam$delta)
+
+# COX 용 데이터
+train_cox <- train
+train_cox$delta <- as.numeric(as.character(train_cox$delta))
+train_cox$y <- as.numeric(as.character(train_cox$y))
+
+# CV=3 폴드 생성
+set.seed(123)
+cv_folds_class <- createFolds(train_glm_gam$delta, k = 3, list = TRUE, returnTrain = FALSE) # GLM/GAM용 (strata=delta)
+cv_folds_cox <- createFolds(train_cox$delta, k = 3, list = TRUE, returnTrain = FALSE) # COX용 (strata=delta)
+```
+
+```{r}
+## GLM cv
+glm_cv_preds <- data.frame()
+
+for(i in 1:3) {
+  
+  test_indices <- cv_folds_class[[i]]
+  train_data <- train_glm_gam[-test_indices, ]
+  test_data <- train_glm_gam[test_indices, ]
+  
+  
+  model <- try(
+    glm(cleaned_glm_formula, 
+        data = train_data, 
+        family = binomial(link = "cloglog"))
+  )
+  if(inherits(model, "try-error")) {
+    cat(paste("❌ GLM Fold", i, "적합 실패:\n", model))
+    next
+  }
+  
+  preds <- predict(model, newdata = test_data, type = "response")
+  
+  fold_results <- data.frame(
+    rowIndex = test_indices,
+    pred_prob = preds,
+    obs = test_data$delta
+  )
+  
+  glm_cv_preds <- rbind(glm_cv_preds, fold_results)
+}
+
+
+glm_cv_preds <- glm_cv_preds[order(glm_cv_preds$rowIndex), ]
+print(head(glm_cv_preds))
+```
+
+```{r}
+## Cox
+cox_cv_preds <- data.frame()
+
+for(i in 1:3) {
+
+  test_indices <- cv_folds_cox[[i]]
+  train_data <- train_cox[-test_indices, ]
+  test_data <- train_cox[test_indices, ]
+  
+  model <- try(
+    survival::coxph(cleaned_cox_formula, 
+                    data = train_data,
+                    x = TRUE) # 예측을 위해 x=TRUE 권장
+  )
+  
+  if(inherits(model, "try-error")) {
+    cat(paste("❌ Cox Fold", i, "적합 실패:\n", model))
+    next
+  }
+  
+  preds_risk <- predict(model, newdata = test_data, type = "risk")
+  
+  fold_results <- data.frame(
+    rowIndex = test_indices,
+    pred_risk = preds_risk,
+    obs_y = test_data$y,
+    obs_delta = test_data$delta
+  )
+  
+  cox_cv_preds <- rbind(cox_cv_preds, fold_results)
+}
+
+cox_cv_preds <- cox_cv_preds[order(cox_cv_preds$rowIndex), ]
+print(head(cox_cv_preds))
+```
+
+```{r}
+glm_lift_df <- glm_cv_preds %>%
+  transmute(
+    model = "GLM",
+    .pred_1 = pred_prob,
+    delta = factor(obs, levels = c("0","1"))
+  )
+
+cox_lift_df <- cox_cv_preds %>%
+  mutate(risk_scaled = (pred_risk - min(pred_risk)) / (max(pred_risk) - min(pred_risk))) %>%
+  transmute(
+    model = "COX",
+    .pred_1 = risk_scaled,
+    delta = factor(obs_delta, levels = c(0,1))
+  )
+
+lda_cv_lift <- lda_cv_preds %>%
+  transmute(
+    model = "LDA",
+    .pred_1 = .pred_1,
+    delta = factor(delta, levels=c("0","1"))
+  )
+
+knn_cv_lift <- knn_cv_preds %>%
+  transmute(
+    model = "KNN",
+    .pred_1 = .pred_1,
+    delta = factor(delta, levels=c("0","1"))
+  )
+
+svm_cv_lift <- svm_cv_preds %>%
+  transmute(
+    model = "SVM",
+    .pred_1 = .pred_1,
+    delta = factor(delta, levels=c("0","1"))
+  )
+
+rf_cv_lift <- rf_cv_preds %>%
+  transmute(
+    model = "RF",
+    .pred_1 = .pred_1,
+    delta = factor(delta, levels=c("0","1"))
+  )
+
+xgb_cv_lift <- xgb_cv_preds %>%
+  transmute(
+    model = "XGB",
+    .pred_1 = .pred_1,
+    delta = factor(delta, levels=c("0","1"))
+  )
+
+```
+
+```{r}
+all_cv_preds_all <- bind_rows(
+  lda_cv_lift,
+  knn_cv_lift,
+  svm_cv_lift,
+  rf_cv_lift,
+  xgb_cv_lift,
+  glm_lift_df,
+  cox_lift_df
+)
+
+overall_rate <- mean(all_cv_preds_all$delta == "1")
+
+decile_lift_all <- all_cv_preds_all %>%
+  group_by(model) %>%
+  arrange(desc(.pred_1)) %>%
+  mutate(decile = ntile(row_number(), 10)) %>%
+  group_by(model, decile) %>%
+  summarise(
+    response_rate_in_decile = mean(delta == "1"),
+    .groups = "drop"
+  ) %>%
+  mutate(lift = response_rate_in_decile / overall_rate)
+
+# Plot
+ggplot(decile_lift_all,
+       aes(x = decile, y = lift, color = model, group = model)) +
+  geom_line(linewidth = 0.7) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:10) +
+  labs(
+    title = "Cross-Validation Lift Chart",
+    x = "Decile",
+    y = "Lift",
+    color = "Model"
+  ) +
+  theme_minimal()
+```
+
