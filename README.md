@@ -3,8 +3,9 @@
 42개 재무지표와 업종·규모 정보로 기업의 부도 위험을 예측하는 **R Shiny 대시보드**입니다.
 통계 모델 3종(GLM · GAM · Cox)과 머신러닝 모델 5종(LDA · KNN · SVM · Random Forest · XGBoost)의 예측을 한 화면에서 비교하고, 모델별 임계값을 기준으로 종합 위험도를 판정합니다.
 
-> 🔗 **Live Demo:** _(배포 후 링크 추가)_
-> 📚 이론통계학2 팀 프로젝트 (2025-2학기)
+> 🔗 **Live App:** https://siyeonkim.shinyapps.io/bankruptcy-risk/
+> (배포된 앱은 실제 프로젝트에서 학습한 모델을 사용합니다. 이 저장소의 `model/`은 합성 데이터 데모 모델입니다.)
+> 📚 이론통계학2 5인 팀 프로젝트 (2025-2학기)
 
 ![app screenshot](docs/screenshot.jpg)
 
