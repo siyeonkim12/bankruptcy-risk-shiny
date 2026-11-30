@@ -1,0 +1,18 @@
+# ---- 비공개 원본 데이터 / 실제 모델은 절대 커밋하지 않기 ----
+data/
+real_model/
+*.csv
+*.xlsx
+*.xls
+*.sav
+*.RData
+*.rda
+*.zip
+
+# ---- R / RStudio ----
+.Rproj.user/
+.Rhistory
+.Rapp.history
+.RData
+rsconnect/
+.DS_Store
